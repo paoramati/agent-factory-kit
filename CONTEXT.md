@@ -40,12 +40,20 @@ _Avoid_: Feature branch, PR branch
 One fresh agent session working one ticket; a ticket that fails its gate twice is blocked for a human.
 _Avoid_: Run, try
 
+**Review**:
+An independent, read-only check of a ticket branch against its ticket, by a fresh agent that did not build it. The loop, not the reviewer, decides the result from the findings.
+_Avoid_: Approval, self-review
+
+**Finding**:
+One problem a review reports: where it is, how severe (critical, important or suggestion), whether the fix is clear or a judgment call, its impact and a correction. Critical and important findings block the merge.
+_Avoid_: Comment, nit
+
 **Loop**:
 The unattended cycle that claims a ready ticket, runs an agent on it, applies the gate, and repeats until a stop condition.
 _Avoid_: Run (for the whole cycle), pipeline
 
 **Done**:
-A ticket is done when the agent has built it test-first, reviewed its own diff against the ticket, and the gate passes on the ticket branch and again after merging.
+A ticket is done when the agent has built it test-first, the gate passes on the ticket branch, a review finds nothing blocking, and the gate passes again after merging.
 _Avoid_: Finished, complete
 
 **Dashboard**:
@@ -65,12 +73,15 @@ _Avoid_: Broken, offline
 - A **Tracker** holds many **Tickets**; each repository has exactly one **Tracker**
 - A **Ticket** is built on exactly one **Ticket branch** and merges into the **Integration branch**
 - The **Gate** is applied twice per **Ticket**: on the **Ticket branch**, then after the merge
+- A **Review** yields zero or more **Findings**; any blocking one hands the **Ticket** to the owner unmerged
 - The **Loop** only picks **Tickets** from the **Frontier**, and may work several at once because a **Ticket** only enters the **Frontier** when its blockers are done
 
 ## Example dialogue
 
 > **Dev:** "The agent says the **Ticket** is built. Can the **Loop** close it?"
-> **Owner:** "Only once it is **Done**: reviewed against the ticket, and the **Gate** passes on the **Ticket branch**. Then it merges, and the **Gate** runs again on the **Integration branch**."
+> **Owner:** "Only once it is **Done**. The **Gate** passes on the **Ticket branch**, then a **Review** finds nothing blocking. Then it merges, and the **Gate** runs again on the **Integration branch**."
+> **Dev:** "The reviewer approved it but listed a critical **Finding**."
+> **Owner:** "Then it does not merge. Only the **Findings** count."
 > **Dev:** "And if the agent committed nothing?"
 > **Owner:** "That is a failure, not a pass. The **Gate** passing on unchanged code proves nothing."
 

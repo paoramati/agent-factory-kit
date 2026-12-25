@@ -4,9 +4,10 @@
 #   A and B both rewrite shared.txt (a guaranteed conflict); C builds on both; E fails the gate once.
 # FAKE_SCRIPT (optional) is a directory of scripted structured results, one file per session, named
 #   <ticket>.<role>.<n>: role is build|resolve|fix|review, n counts that ticket's sessions in that role
-#   from 1. The file is returned verbatim as structured_output. A reviewer never touches the branch.
+#   from 1. The file is returned verbatim as structured_output. <ticket>.<role>.<n>.raw, if present, is
+#   instead the whole of what the CLI prints. A reviewer never touches the branch, and an unscripted
+#   review finds nothing. <ticket>.<role>.<n>.exit, if present, is the exit code.
 prompt="$2"
-[[ -z "${FAKE_ARGS_LOG:-}" ]] || printf '%s\n' "$*" >> "$FAKE_ARGS_LOG"   # lets a test inspect the flags and prompt
 id=$(printf '%s' "$prompt" | grep -o 'Ticket: [a-z0-9-]*' | head -1 | cut -d' ' -f2)
 read -r ia ib ic ie iff < "$FAKE_ROLES"   # optional 5th id: a ticket that never passes the gate
 case "${prompt%%$'\n'*}" in   # first line only: gate output further down may contain any words
@@ -15,6 +16,11 @@ case "${prompt%%$'\n'*}" in   # first line only: gate output further down may co
   *"fix round"*)            role=fix ;;
   *)                        role=build ;;
 esac
+# lets a test inspect the flags and prompt; review sessions are logged apart, in <log>.review
+if [[ -n "${FAKE_ARGS_LOG:-}" ]]; then
+  log="$FAKE_ARGS_LOG"; [[ "$role" != review ]] || log+=".review"
+  printf '%s\n' "$*" >> "$log"
+fi
 {
   if [[ "$role" == review ]]; then :
   elif [[ "$role" == resolve ]]; then
@@ -37,10 +43,15 @@ if [[ -n "${FAKE_SCRIPT:-}" ]]; then
   n=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$count"
   scripted="$FAKE_SCRIPT/$id.$role.$n"
 fi
-if [[ -f "$scripted" ]]; then   # like the real CLI, `result` repeats the structured output as a string
+if [[ -f "$scripted.raw" ]]; then
+  cat "$scripted.raw"
+elif [[ -f "$scripted" ]]; then   # like the real CLI, `result` repeats the structured output as a string
   out="$(tr -d '\r\n' < "$scripted")"
   text="$(printf '%s' "$out" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   printf '{"total_cost_usd":0.01,"result":"%s","structured_output":%s}\n' "$text" "$out"
+elif [[ "$role" == review ]]; then
+  echo '{"total_cost_usd":0.01,"result":"{}","structured_output":{"findings":[]}}'
 else
   echo '{"total_cost_usd":0.01,"result":"fake agent done"}'
 fi
+[[ ! -f "$scripted.exit" ]] || exit "$(cat "$scripted.exit")"
