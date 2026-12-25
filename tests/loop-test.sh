@@ -31,7 +31,8 @@ fail() { cat "$T/loop.out"; echo "FAIL: $*"; exit 1; }
 closed="$(bd list --all --json 2>/dev/null | $PYBIN -c 'import json,sys; d=json.load(sys.stdin); print(sum(1 for i in d if i.get("status")=="closed"))' | tr -d '\r')"
 [[ "$closed" == 4 ]] || fail "expected 4 closed tickets, got $closed"
 for i in "$a" "$b" "$c" "$e"; do
-  git log factory --merges --format=%s | grep -q "^Merge $i: " || fail "no merge commit for $i on factory"
+  # captured, not piped: grep -q closes a pipe early, and pipefail then fails this at random (SIGPIPE)
+  grep -q "^Merge $i: " <<< "$(git log factory --merges --format=%s)" || fail "no merge commit for $i on factory"
 done
 [[ "$(cat shared.txt)" == *"line from A"* && "$(cat shared.txt)" == *"line from B"* ]] || fail "shared.txt lost a side of the conflict"
 [[ -f "file-$c.txt" ]] || fail "dependent ticket $c was not built"
