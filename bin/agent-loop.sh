@@ -138,7 +138,7 @@ if [[ "$AGENT" == opencode && "$REVIEW" != 0 ]]; then
   exit 1
 fi
 # Refuse to run if this repo can push anywhere.
-if [[ "${ALLOW_REMOTE:-0}" != 1 ]] && git remote -v | grep '(push)' | grep -vq 'DISABLED'; then
+if [[ "${ALLOW_REMOTE:-0}" != 1 && -n "$(git remote -v | grep '(push)' | grep -v 'DISABLED')" ]]; then
   log "Refusing to run: a remote has a live push URL. Run $KIT_DIR/bin/lockdown-remote.sh first, or set ALLOW_REMOTE=1 for a repo you intend to push."
   exit 1
 fi
