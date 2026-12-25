@@ -10,6 +10,7 @@ PYBIN=""; for c in python3 python; do $c -c 'import sys' >/dev/null 2>&1 && { PY
 win() { cygpath -m "$1" 2>/dev/null || echo "$1"; }   # forward-slash native path (identity off Windows)
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+source "$KIT/tests/stubs.sh"; stub_agents "$T"
 cd "$T"
 git init -q -b factory; git config user.email test@example.com; git config user.name test; git config core.autocrlf false
 printf '#!/usr/bin/env bash\n[[ ! -e BAD ]]\n' > ci.sh; chmod +x ci.sh
@@ -44,6 +45,14 @@ LOOPOUT="$T/bad.out"
 if "$KIT/bin/agent-loop.sh" > "$LOOPOUT" 2>&1; then fail "loop ran despite a bad blocker"; fi
 grep -q "404" "$LOOPOUT" || fail "preflight did not name the bad blocker"
 [[ "$(state "i['state']" 1)" == OPEN && "$(git branch --list 'agent/*' | wc -l | tr -d ' ')" == 0 ]] || fail "work started despite the bad blocker"
+# nor does it run in a repo that can push, unless told to
+git remote add off DISABLED; git remote add origin https://example.invalid/r.git
+if ALLOW_REMOTE=0 "$KIT/bin/agent-loop.sh" > "$LOOPOUT" 2>&1; then fail "loop ran in a repo that can push"; fi
+grep -q "live push URL" "$LOOPOUT" || fail "the refusal does not mention the push URL"
+git remote remove origin
+if ALLOW_REMOTE=0 "$KIT/bin/agent-loop.sh" > "$LOOPOUT" 2>&1; then fail "loop ran despite a bad blocker"; fi
+grep -q "404" "$LOOPOUT" || fail "a repo whose only push URL is DISABLED was refused for pushing"
+git remote remove off
 rm -rf .agent
 
 # ---- 2. the full loop ---------------------------------------------------------------------------------------
@@ -214,9 +223,9 @@ REVIEW=0 run_loop
 ! grep -q 'Review:' <<< "$(comments 41)" || fail "REVIEW=0 claims a review in the closing comment"
 
 mkstate 'iss(42, "OpenCode cannot review"),'
-mkdir -p "$T/stub"; printf '#!/usr/bin/env bash\nexit 1\n' > "$T/stub/opencode"; chmod +x "$T/stub/opencode"   # never the real one
-if PATH="$T/stub:$PATH" AGENT=opencode "$KIT/bin/agent-loop.sh" > "$LOOPOUT" 2>&1; then fail "OpenCode was accepted with review on"; fi
+if AGENT=opencode "$KIT/bin/agent-loop.sh" > "$LOOPOUT" 2>&1; then fail "OpenCode was accepted with review on"; fi
 grep -q 'REVIEW=0' "$LOOPOUT" || fail "the refusal does not say how to switch review off"
 [[ "$(state "i['labels'] == ['ready-for-agent'] and not i['comments']" 42)" == True ]] || fail "work started before the refusal"
+no_real_agents "$T" || fail "the test tried to start a real agent: $(cat "$T/real-agent-called")"
 
 echo "loop-test-github: ok (4 closed, epic skipped, conflict resolved, retry from branch, failing ticket handed to a human)"

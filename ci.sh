@@ -20,6 +20,15 @@ bad=$(grep -nE 'subprocess\.[a-z]+\(\["(bd|npx|npm)"' bin/*.py tracker/*.py dash
 [[ -z "$bad" ]] || { echo "subprocess launches a shim by bare name (use shutil.which):"; echo "$bad"; exit 1; }
 echo ok
 
+step "Repo hygiene"
+# grep -q closes the pipe at its first match; the writer can then die of SIGPIPE, and pipefail reports a failure.
+bad=$(grep -nE '[^|]\| *grep +(-[a-zA-Z]+ +)*(-[a-zA-Z]*q|--quiet)' bin/*.sh hooks/*.sh tests/*.sh || true)
+[[ -z "$bad" ]] || { echo "piping into grep -q fails at random (use: grep -q pattern <<< \"\$(command)\"):"; echo "$bad"; exit 1; }
+# Tracked caches change whenever Python runs, and the loop refuses to start on a dirty tree.
+bad=$(git ls-files | grep -E '(^|/)__pycache__/|\.pyc$' || true)
+[[ -z "$bad" ]] || { echo "Python cache files are tracked (git rm --cached them):"; echo "$bad"; exit 1; }
+echo ok
+
 step "Dashboard tests"
 $PYBIN -m unittest discover -s dashboard/tests -t .
 

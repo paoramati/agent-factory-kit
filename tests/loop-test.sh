@@ -9,6 +9,7 @@ PYBIN=""; for c in python3 python; do $c -c 'import sys' >/dev/null 2>&1 && { PY
 [[ -n "$PYBIN" ]] || { echo "No working Python found" >&2; exit 1; }
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+source "$KIT/tests/stubs.sh"; stub_agents "$T"
 unset BEADS_DIR
 cd "$T"
 git init -q -b factory; git config user.email test@example.com; git config user.name test; git config core.autocrlf false
@@ -38,4 +39,5 @@ done
 [[ -f "file-$c.txt" ]] || fail "dependent ticket $c was not built"
 [[ -z "$(git worktree list | grep '.worktrees')" ]] || fail "worktrees were left behind"
 grep -q "attempt 2" "$T/loop.out" || fail "ticket $e never got a second attempt"
+no_real_agents "$T" || fail "the test tried to start a real agent: $(cat "$T/real-agent-called")"
 echo "loop-test: ok (4 closed, conflict resolved, retry from branch)"
