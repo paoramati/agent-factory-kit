@@ -24,7 +24,9 @@
 #   AGENT=claude         claude | opencode
 #   MAIN_BRANCH=main     the long-running integration branch (e.g. MAIN_BRANCH=factory)
 #   CI_CMD=./ci.sh       the gate
-#   PROMPT_FILE=PROMPT.md  (falls back to the kit's templates/PROMPT.md)
+#   PROMPT_FILE=PROMPT.md  build prompt (falls back to the kit's templates/PROMPT.md)
+#   FIX_PROMPT_FILE=FIX_PROMPT.md, REVIEW_PROMPT_FILE=REVIEW_PROMPT.md
+#                        the same for fix and review sessions, which the loop does not start yet
 #   WORKTREE_DIR=.worktrees
 #   ALLOWED_TOOLS="..."  tools the agent may use without prompting (see the default below)
 #   TRACKER=beads        beads | github. Where tickets live. github reads issues of TRACKER_REPO.
@@ -67,8 +69,11 @@ ALLOWED_TOOLS="${ALLOWED_TOOLS:-Skill Bash(./ci.sh:*) Bash(git add:*) Bash(git c
 CI_CMD="${CI_CMD:-./ci.sh}"
 WORKTREE_DIR="${WORKTREE_DIR:-.worktrees}"
 KIT_DIR="${KIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-PROMPT_FILE="${PROMPT_FILE:-PROMPT.md}"
-[[ -f "$PROMPT_FILE" ]] || PROMPT_FILE="$KIT_DIR/templates/PROMPT.md"
+# A role's prompt is the named file, else the kit's template for that role.
+prompt_file() { if [[ -f "$1" ]]; then printf '%s' "$1"; else printf '%s' "$KIT_DIR/templates/$2"; fi; }
+PROMPT_FILE="$(prompt_file "${PROMPT_FILE:-PROMPT.md}" PROMPT.md)"
+FIX_PROMPT_FILE="$(prompt_file "${FIX_PROMPT_FILE:-FIX_PROMPT.md}" FIX_PROMPT.md)"
+REVIEW_PROMPT_FILE="$(prompt_file "${REVIEW_PROMPT_FILE:-REVIEW_PROMPT.md}" REVIEW_PROMPT.md)"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
@@ -153,17 +158,23 @@ fi
 
 declare -A PIDS=() FAILS=() REQUEUES=()
 
-# Whether the next attempt on a ticket continues from its branch is kept in a file, so it survives
-# a restart of the loop.
+# Whether the next attempt on a ticket continues from its branch, and why the branch was kept (gate,
+# question or review), is recorded in a file, so it survives a restart of the loop.
 keep_get() { [[ -f "$STATE_DIR/$1.keep" ]]; }
-keep_set() { if [[ "$2" == 1 ]]; then : > "$STATE_DIR/$1.keep"; else rm -f "$STATE_DIR/$1.keep"; fi; }
+keep_why() { local why; why="$(cat "$STATE_DIR/$1.keep")"; printf '%s' "${why:-gate}"; }   # older loops left it empty
+keep_set() { if [[ -n "$2" ]]; then printf '%s\n' "$2" > "$STATE_DIR/$1.keep"; else rm -f "$STATE_DIR/$1.keep"; fi; }  # $2 reason, "" to drop
+
+# What a builder session may return, as in the spec. Nothing reads it yet: whatever comes back, even
+# nothing, the branch is judged by its commits and the gate. `result` then holds this JSON, so `summary`
+# keeps the agent's own words in the failure log.
+BUILD_SCHEMA='{"type":"object","required":["outcome","summary"],"properties":{"outcome":{"enum":["done","needs_info"]},"summary":{"type":"string","description":"One or two sentences: what you did, or why you stopped."},"questions":{"type":"array","minItems":1,"items":{"type":"object","required":["question","why","options","recommendation"],"properties":{"question":{"type":"string"},"why":{"type":"string","description":"Why it matters"},"options":{"type":"array","items":{"type":"string"}},"recommendation":{"type":"string"}}}}}}'
 
 build_prompt() {  # $1 ticket, $2 work|resolve, $3 worktree
   local id="$1" kind="$2" wt="$3" out
   case "$kind" in
     work)
       out="$(cat "$PROMPT_FILE")"$'\n\n'"Ticket: $id"$'\n'"Tracker commands: $(tracker_help "$id")"
-      if keep_get "$id"; then
+      if keep_get "$id" && [[ "$(keep_why "$id")" == gate ]]; then
         out+=$'\n\n'"This is a continuation. Your previous attempt is already committed on this branch and failed the gate. Fix it; do not start over. The gate output (last 60 lines):"$'\n'"$(tail -n 60 "$STATE_DIR/$id.gate.log" 2>/dev/null || true)"
       fi ;;
     resolve)
@@ -173,7 +184,8 @@ build_prompt() {  # $1 ticket, $2 work|resolve, $3 worktree
 }
 
 run_agent() {  # $1 ticket, $2 worktree, $3 work|resolve; appends the run cost (USD) to the ticket's cost file
-  local id="$1" wt="$2" kind="$3" out="$LOG_DIR/$1-$3-$(date +%H%M%S).json" prompt
+  local id="$1" wt="$2" kind="$3" out="$LOG_DIR/$1-$3-$(date +%H%M%S).json" prompt schema=()
+  [[ "$kind" != work ]] || schema=(--json-schema "$BUILD_SCHEMA")
   prompt="$(build_prompt "$id" "$kind" "$wt")"
   mkdir -p "$wt/.agent" && echo "$id" > "$wt/.agent/current-ticket"
   case "$AGENT" in
@@ -181,6 +193,7 @@ run_agent() {  # $1 ticket, $2 worktree, $3 work|resolve; appends the run cost (
       ( cd "$wt" && "$CLAUDE_BIN" -p "$prompt" \
           --output-format json \
           --max-turns "$PER_RUN_TURNS" \
+          ${schema[@]+"${schema[@]}"} \
           --permission-mode acceptEdits \
           --allowedTools "$ALLOWED_TOOLS" \
           --disallowedTools "Bash(git push:*)" < /dev/null ) > "$out" 2>>"$RUN_LOG" || true
@@ -228,8 +241,8 @@ worker() {
   if ( cd "$wt" && $CI_CMD ) > "$STATE_DIR/$id.gate.log" 2>&1; then echo ok > "$res"; else echo cifail > "$res"; fi
 }
 
-fail() {  # $1 ticket, $2 message, $3 keep branch for the next attempt (1) or start fresh (0)
-  local id="$1" msg="$2" keep="${3:-0}"
+fail() {  # $1 ticket, $2 message, $3 why the branch is kept for the next attempt ("" to start fresh)
+  local id="$1" msg="$2" keep="${3:-}"
   FAILS[$id]=$(( ${FAILS[$id]:-0} + 1 )); keep_set "$id" "$keep"
   tracker_note "$id" "agent-loop: $msg (failure ${FAILS[$id]}/$MAX_FAILS). Log: $RUN_LOG"$'\n'"$(tail -n 30 "$STATE_DIR/$id.gate.log" 2>/dev/null || true)"
   if (( FAILS[$id] >= MAX_FAILS )); then tracker_status "$id" blocked; log "[$id] blocked: $msg"
@@ -241,15 +254,15 @@ integrate() {  # merge a ticket that passed the gate on its branch into the inte
   pre="$(git rev-parse HEAD)"; title="$(tracker_title "$id")"
   if ! git merge -q --no-ff "$branch" -m "Merge $id: ${title:-ticket}" -m "Ticket: $id"$'\n'"CI: ci.sh passed on branch and after merge" >>"$RUN_LOG" 2>&1; then
     git merge --abort 2>/dev/null || true
-    REQUEUES[$id]=$(( ${REQUEUES[$id]:-0} + 1 )); keep_set "$id" 1
-    if (( REQUEUES[$id] > 3 )); then fail "$id" "could not merge into $MAIN_BRANCH after 3 re-syncs" 1; return; fi
+    REQUEUES[$id]=$(( ${REQUEUES[$id]:-0} + 1 )); keep_set "$id" gate   # a re-queue gets the same continuation as a failed gate
+    if (( REQUEUES[$id] > 3 )); then fail "$id" "could not merge into $MAIN_BRANCH after 3 re-syncs" gate; return; fi
     attempted=$((attempted-1)); tracker_status "$id" open
     log "[$id] $MAIN_BRANCH moved while it was merging; re-queued to re-sync (not a failure)"
   elif ! $CI_CMD > "$STATE_DIR/$id.gate.log" 2>&1; then
     git reset -q --hard "$pre"
-    fail "$id" "ci.sh failed after merge" 1
+    fail "$id" "ci.sh failed after merge" gate
   else
-    tracker_close "$id" "Merged into $MAIN_BRANCH ($(git rev-parse --short HEAD)): ${title:-ticket}"; keep_set "$id" 0; done_count=$((done_count+1))
+    tracker_close "$id" "Merged into $MAIN_BRANCH ($(git rev-parse --short HEAD)): ${title:-ticket}"; keep_set "$id" ""; done_count=$((done_count+1))
     log "[$id] merged and closed"
   fi
 }
@@ -278,10 +291,10 @@ if fs:
   fi
   case "$res" in
     ok)         integrate "$id" ;;
-    noop)       fail "$id" "agent made no commits (see $LOG_DIR/)" 0 ;;
-    unresolved) fail "$id" "merge conflicts with $MAIN_BRANCH were not resolved" 1 ;;
-    cifail)     fail "$id" "ci.sh failed on branch" 1 ;;
-    *)          fail "$id" "worker error: $res" 0 ;;
+    noop)       fail "$id" "agent made no commits (see $LOG_DIR/)" ;;
+    unresolved) fail "$id" "merge conflicts with $MAIN_BRANCH were not resolved" gate ;;
+    cifail)     fail "$id" "ci.sh failed on branch" gate ;;
+    *)          fail "$id" "worker error: $res" ;;
   esac
   if [[ "$TRACKER" == beads ]]; then  # time is written back into beads only
     py "$KIT_DIR/bin/time-rollup.py" --time-dir "$WORKTREE_DIR/$id/.agent/time" --ticket "$id" --write-bd >>"$RUN_LOG" 2>&1 || true

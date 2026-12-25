@@ -21,6 +21,7 @@ It is deliberately small. The ideas come from multi-agent orchestrators like Gas
 | `config/opencode.example.json`                   | OpenCode permissions: deny `git push`.                                                                                                                                                                                                                                                                                                       |
 | `templates/AGENTS.md`                            | Rules file for agents. Symlink or copy to `CLAUDE.md` too.                                                                                                                                                                                                                                                                                   |
 | `templates/PROMPT.md`                            | The per-ticket prompt the loop feeds each agent.                                                                                                                                                                                                                                                                                             |
+| `templates/FIX_PROMPT.md`, `REVIEW_PROMPT.md`  | Prompts for fix and review sessions. The loop does not start those yet.                                                                                                                                                                                                                                                                      |
 | `tracker/`                                       | Ticket templates per type, a JSON Schema for frontmatter, Definition of Ready / Done.                                                                                                                                                                                                                                                        |
 | `skills/ticket-workflow/`                        | Skill: how an agent claims, works, finishes and hands off a ticket.                                                                                                                                                                                                                                                                          |
 | `skills/time-tracking/`                          | Skill: how agents keep the time log accurate.                                                                                                                                                                                                                                                                                                |
@@ -77,6 +78,20 @@ Agents are given a fixed allow-list of tools on the command line (`ALLOWED_TOOLS
 
 The agent's own claim that tests pass is never trusted.
 
+## Prompts and results
+
+A repo overrides a prompt with a file of its own; otherwise the kit's template is used.
+
+| Role   | Override (env var, default file)         | Kit template                 |
+| ------ | ---------------------------------------- | ---------------------------- |
+| build  | `PROMPT_FILE`, `PROMPT.md`               | `templates/PROMPT.md`        |
+| fix    | `FIX_PROMPT_FILE`, `FIX_PROMPT.md`       | `templates/FIX_PROMPT.md`    |
+| review | `REVIEW_PROMPT_FILE`, `REVIEW_PROMPT.md` | `templates/REVIEW_PROMPT.md` |
+
+The fix and review prompts are not used by the loop yet.
+
+A Claude build session also returns a structured result (`outcome`: `done` or `needs_info`, a `summary`, optional `questions`). The loop does not act on it yet: whatever comes back, or nothing, the branch is judged by its commits and `ci.sh`.
+
 ## Trackers
 
 Each repository has exactly one tracker, chosen per repository: **beads is for the stock project only; every other repo uses GitHub Issues** (see `docs/adr/0001-github-issues-by-default.md`). The loop reads either through `TRACKER=beads|github` (default `beads`).
@@ -124,6 +139,7 @@ Writes `repo-YYYYmmdd-HHMMSS.bundle` and keeps the newest 14. Restore with `git 
 CLI flags move quickly. Before the first unattended run, confirm against `--help`:
 
 - `claude -p` flags used in `agent-loop.sh`. Checked against Claude Code 2.1.329 on 2026-11-20: `--output-format json` (cost is in `total_cost_usd`), `--permission-mode acceptEdits` and `--disallowedTools` work. `--max-turns` is accepted but not listed in `--help`, so recheck it after upgrades.
+- `claude -p --output-format json --json-schema '<schema>'` puts the validated object in the top-level field `structured_output` (`result` also holds it as a JSON string). Producing it uses an extra turn, which counts toward the session's turns. Checked against Claude Code 2.1.358 on 2026-12-25.
 - `bd update --help` for the metadata flag used by `time-rollup.py --write-bd`. Without it, time goes to a ticket comment instead.
 - Claude Code hook input fields (`session_id`, `hook_event_name`, `tool_name`).
 - OpenCode plugin event names in `time-tracker.js`.
